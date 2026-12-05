@@ -1,0 +1,8 @@
+{
+  "name": "NumDraw Studio",
+  "description": "Turn any vector image into a step-by-step kids drawing tutorial video by automatically detecting hidden numbers, digits, and simple patterns.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
