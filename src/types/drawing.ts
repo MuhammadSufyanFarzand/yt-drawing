@@ -120,6 +120,8 @@ export interface VideoSettings {
   targetDurationSec: number | null;
   speedMultiplier: number;
   stepPauseSec: number;
+  /** Master Pure Drawing Mode: hides top banner (star + text), bottom character track, pins, and shape guides */
+  hideOverlays: boolean;
   showPatternBadge: boolean;
   showGuideHints: boolean;
   showStepCaptions: boolean;

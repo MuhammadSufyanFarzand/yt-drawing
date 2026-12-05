@@ -118,12 +118,14 @@ export function DrawingStage({
     renderDrawingFrame(ctx, dims.width, dims.height, project, settings, currentTimeSec, {
       highlightedStrokeIds,
       forceColorPreview,
+      precomputedTimeline: timeline,
     });
   }, [
     project,
     settings,
     currentTimeSec,
     dims,
+    timeline,
     highlightedStrokeIds,
     forceColorPreview,
   ]);
@@ -166,14 +168,16 @@ export function DrawingStage({
   ];
 
   const areOverlaysVisible =
-    settings.showGuideHints || settings.showPatternBadge || settings.showStepCaptions;
+    !settings.hideOverlays &&
+    (settings.showGuideHints || settings.showPatternBadge || settings.showStepCaptions);
 
   const handleToggleShapesVisibility = () => {
-    const next = !areOverlaysVisible;
+    const nextHide = areOverlaysVisible;
     onUpdateSettings({
-      showGuideHints: next,
-      showPatternBadge: next,
-      showStepCaptions: next,
+      hideOverlays: nextHide,
+      showGuideHints: !nextHide,
+      showPatternBadge: !nextHide,
+      showStepCaptions: !nextHide,
     });
   };
 
@@ -294,28 +298,36 @@ export function DrawingStage({
             />
           </div>
 
-          {/* Clickable pattern jump markers directly below scrubber */}
+          {/* Clickable pattern jump markers directly below scrubber (hidden in Pure Drawing Mode) */}
           <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
-              {project.steps.map((step, idx) => {
-                const isActive = idx === activeStepIndex;
-                return (
-                  <button
-                    key={step.id}
-                    type="button"
-                    onClick={() => onJumpToStep(idx)}
-                    title={`Jump to Step ${idx + 1}: ${step.titleEn}`}
-                    className={`px-2 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'bg-orange-600 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                    }`}
-                  >
-                    {idx + 1}. {step.patternSymbol}
-                  </button>
-                );
-              })}
-            </div>
+            {areOverlaysVisible ? (
+              <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+                {project.steps.map((step, idx) => {
+                  const isActive = idx === activeStepIndex;
+                  return (
+                    <button
+                      key={step.id}
+                      type="button"
+                      onClick={() => onJumpToStep(idx)}
+                      title={`Jump to Step ${idx + 1}: ${step.titleEn}`}
+                      className={`px-2 py-0.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-orange-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                      }`}
+                    >
+                      {idx + 1}. {step.patternSymbol}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="text-xs text-slate-400">
+                {settings.language === 'ur'
+                  ? 'صرف ڈرائنگ موڈ آن ہے (تمام ٹیکسٹ اور شیپس ہائیڈ ہیں)'
+                  : 'Pure Drawing Mode (top banner, shapes & bottom track hidden)'}
+              </span>
+            )}
             <span className="font-mono-tabular text-xs text-slate-500 whitespace-nowrap shrink-0">
               {dims.width}×{dims.height} · {formatTime(currentTimeSec)} / {formatTime(timeline.totalDurationSec)}
             </span>

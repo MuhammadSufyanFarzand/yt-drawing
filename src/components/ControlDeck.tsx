@@ -76,14 +76,16 @@ export function ControlDeck({
   );
 
   const areOverlaysVisible =
-    settings.showGuideHints || settings.showPatternBadge || settings.showStepCaptions;
+    !settings.hideOverlays &&
+    (settings.showGuideHints || settings.showPatternBadge || settings.showStepCaptions);
 
   const handleToggleAllOverlays = () => {
-    const next = !areOverlaysVisible;
+    const nextHide = areOverlaysVisible;
     onUpdateSettings({
-      showGuideHints: next,
-      showPatternBadge: next,
-      showStepCaptions: next,
+      hideOverlays: nextHide,
+      showGuideHints: !nextHide,
+      showPatternBadge: !nextHide,
+      showStepCaptions: !nextHide,
     });
   };
 
@@ -196,8 +198,8 @@ export function ControlDeck({
                     <EyeOff className="w-3.5 h-3.5" />
                     <span>
                       {settings.language === 'ur'
-                        ? 'شیپس اور حروف ہائیڈ کریں (صرف ڈرائنگ)'
-                        : 'Hide Shapes & Guides (Drawing Only)'}
+                        ? 'سب کچھ ہائیڈ کریں (صرف ڈرائنگ)'
+                        : 'Hide All Overlays (Pure Drawing)'}
                     </span>
                   </>
                 ) : (
@@ -205,8 +207,8 @@ export function ControlDeck({
                     <Eye className="w-3.5 h-3.5" />
                     <span>
                       {settings.language === 'ur'
-                        ? 'شیپس اور حروف دوبارہ دکھائیں'
-                        : 'Show Shapes, Letters & Guides'}
+                        ? 'اوپر/نیچے ٹیکسٹ اور شیپس دکھائیں'
+                        : 'Show Banner, Shapes & Track'}
                     </span>
                   </>
                 )}
@@ -978,14 +980,16 @@ export function ControlDeck({
                 <div className="flex items-center justify-between text-xs mb-1.5">
                   <span className="font-semibold text-slate-700">Pause Between Steps</span>
                   <span className="font-mono-tabular text-slate-600">
-                    {settings.stepPauseSec.toFixed(1)}s
+                    {settings.stepPauseSec <= 0.01
+                      ? '0.0s (Continuous)'
+                      : `${settings.stepPauseSec.toFixed(2)}s`}
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0.2}
-                  max={1.8}
-                  step={0.1}
+                  min={0}
+                  max={1.5}
+                  step={0.05}
                   value={settings.stepPauseSec}
                   onChange={(e) =>
                     onUpdateSettings({ stepPauseSec: parseFloat(e.target.value) })

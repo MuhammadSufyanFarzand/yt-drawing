@@ -112,7 +112,8 @@ function pickSupportedVideoMime(preferAlpha: boolean): { mimeType: string; ext: 
     { mimeType: 'video/webm', ext: 'webm' },
   ];
   const mp4Candidates = [
-    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.64002A,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.42E02A,mp4a.40.2', ext: 'mp4' },
     { mimeType: 'video/mp4', ext: 'mp4' },
   ];
   const candidates = preferAlpha
@@ -150,9 +151,26 @@ export async function exportDrawingVideo(
   }
 
   const audioEngine = new ProceduralDrawingAudio(settings.enableSoundFx);
-  const videoStream = canvas.captureStream(30);
-  const audioStream = audioEngine.getStream();
 
+  // Use manual requestFrame() capture when supported so frames are pushed ONLY after a complete
+  // paint at an exact locked 30 FPS cadence — eliminating mid-render grabs and VFR stutter!
+  const testStream = canvas.captureStream(0);
+  const rawVideoTrack = testStream.getVideoTracks()[0] as
+    | (MediaStreamTrack & { requestFrame?: () => void })
+    | undefined;
+  const supportsManualFrame = typeof rawVideoTrack?.requestFrame === 'function';
+  let videoStream = testStream;
+  let videoTrack = rawVideoTrack;
+
+  if (!supportsManualFrame) {
+    testStream.getTracks().forEach((t) => t.stop());
+    videoStream = canvas.captureStream(30);
+    videoTrack = videoStream.getVideoTracks()[0] as
+      | (MediaStreamTrack & { requestFrame?: () => void })
+      | undefined;
+  }
+
+  const audioStream = audioEngine.getStream();
   const combinedStream = new MediaStream();
   videoStream.getVideoTracks().forEach((t) => combinedStream.addTrack(t));
   if (audioStream) {
@@ -171,8 +189,8 @@ export async function exportDrawingVideo(
   const recorderOptions: MediaRecorderOptions =
     typeof MediaRecorder.isTypeSupported === 'function' &&
     MediaRecorder.isTypeSupported(mimeType)
-      ? { mimeType, videoBitsPerSecond: 6_000_000 }
-      : { videoBitsPerSecond: 6_000_000 };
+      ? { mimeType, videoBitsPerSecond: 8_000_000 }
+      : { videoBitsPerSecond: 8_000_000 };
 
   const recorder = new MediaRecorder(combinedStream, recorderOptions);
 
@@ -191,44 +209,90 @@ export async function exportDrawingVideo(
     };
   });
 
-  // Render first frame before starting recorder
-  renderDrawingFrame(ctx, width, height, project, settings, 0);
-  recorder.start(100);
+  // Render exact first frame before starting recorder so frame 0 is crisp and complete
+  renderDrawingFrame(ctx, width, height, project, settings, 0, {
+    precomputedTimeline: timeline,
+  });
+  if (supportsManualFrame) {
+    videoTrack?.requestFrame?.();
+  }
+  // No artificial timeslice fragmentation — produces clean, smooth GOPs and container timestamps
+  recorder.start();
 
+  const FPS = 30;
+  const FRAME_MS = 1000 / FPS;
   const startMs = performance.now();
   let lastChimedStep = -1;
+  let lastPushedFrame = -1;
 
   try {
     await new Promise<void>((resolve, reject) => {
+      let rafId = 0;
+      let finishTimer: number | null = null;
+      let done = false;
+
+      const onAbort = () => {
+        done = true;
+        cancelAnimationFrame(rafId);
+        if (finishTimer !== null) window.clearTimeout(finishTimer);
+        reject(new Error('Video export cancelled.'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       const tick = () => {
-        if (signal?.aborted) {
-          reject(new Error('Video export cancelled.'));
-          return;
-        }
-        const elapsedSec = (performance.now() - startMs) / 1000;
-        const state = renderDrawingFrame(ctx, width, height, project, settings, elapsedSec);
+        if (done || signal?.aborted) return;
 
-        audioEngine.setDrawingActive(state.isPencilActive);
-        if (state.phase === 'hold' && state.activeStepIndex > lastChimedStep) {
-          lastChimedStep = state.activeStepIndex;
-          audioEngine.playStepChime(state.activeStepIndex);
-        } else if (state.phase === 'color-reveal' && lastChimedStep < project.steps.length) {
-          lastChimedStep = project.steps.length;
-          audioEngine.playStepChime(project.steps.length);
-        }
-
-        const pct = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
-        onProgress(pct);
+        const now = performance.now();
+        const elapsedMs = Math.max(0, now - startMs);
+        const elapsedSec = elapsedMs / 1000;
+        const targetFrameIdx = Math.floor(elapsedMs / FRAME_MS);
 
         if (elapsedSec >= totalSec) {
-          renderDrawingFrame(ctx, width, height, project, settings, totalSec);
+          done = true;
+          renderDrawingFrame(ctx, width, height, project, settings, totalSec, {
+            precomputedTimeline: timeline,
+          });
+          if (supportsManualFrame) {
+            videoTrack?.requestFrame?.();
+          }
           audioEngine.setDrawingActive(false);
-          resolve();
+          onProgress(99);
+          finishTimer = window.setTimeout(() => {
+            if (supportsManualFrame) {
+              videoTrack?.requestFrame?.();
+            }
+            resolve();
+          }, 120);
           return;
         }
-        requestAnimationFrame(tick);
+
+        // VSync-aligned 30fps gate: paint & push exactly once per 33.33ms frame slot
+        if (targetFrameIdx > lastPushedFrame) {
+          lastPushedFrame = targetFrameIdx;
+          const state = renderDrawingFrame(ctx, width, height, project, settings, elapsedSec, {
+            precomputedTimeline: timeline,
+          });
+          if (supportsManualFrame) {
+            videoTrack?.requestFrame?.();
+          }
+
+          audioEngine.setDrawingActive(state.isPencilActive);
+          if (state.phase === 'hold' && state.activeStepIndex > lastChimedStep) {
+            lastChimedStep = state.activeStepIndex;
+            audioEngine.playStepChime(state.activeStepIndex);
+          } else if (state.phase === 'color-reveal' && lastChimedStep < project.steps.length) {
+            lastChimedStep = project.steps.length;
+            audioEngine.playStepChime(project.steps.length);
+          }
+
+          const pct = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+          onProgress(pct);
+        }
+
+        rafId = requestAnimationFrame(tick);
       };
-      requestAnimationFrame(tick);
+
+      rafId = requestAnimationFrame(tick);
     });
   } finally {
     if (recorder.state !== 'inactive') {

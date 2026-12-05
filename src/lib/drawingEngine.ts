@@ -16,6 +16,20 @@ export interface RenderOverlayOptions {
   highlightedStrokeIds?: string[];
   /** When true (while editing in Color Box), render the full colored illustration live */
   forceColorPreview?: boolean;
+  /** Optional precomputed timeline to avoid recomputing on every video export frame */
+  precomputedTimeline?: ComputedTimeline;
+}
+
+const strokeMapCache = new WeakMap<VectorStroke[], Map<string, VectorStroke>>();
+
+function getStrokeMap(strokes: VectorStroke[]): Map<string, VectorStroke> {
+  let cached = strokeMapCache.get(strokes);
+  if (!cached) {
+    cached = new Map<string, VectorStroke>();
+    for (const s of strokes) cached.set(s.id, s);
+    strokeMapCache.set(strokes, cached);
+  }
+  return cached;
 }
 
 export interface TimelineSegment {
@@ -83,9 +97,12 @@ export function buildTimeline(
   const segments: TimelineSegment[] = [];
   let cursor = 0;
   const speed = Math.max(0.4, settings.speedMultiplier || 1);
-  const strokeMap = new Map<string, VectorStroke>();
-  project.strokes.forEach((s) => strokeMap.set(s.id, s));
+  const strokeMap = getStrokeMap(project.strokes);
   const flatVector = isFlatFilledVector(project);
+  const showGuides = !settings.hideOverlays && settings.showGuideHints;
+  const showBadges = !settings.hideOverlays && settings.showPatternBadge;
+  const showCaptions = !settings.hideOverlays && settings.showStepCaptions;
+  const hasAnyOverlay = showGuides || showBadges || showCaptions;
 
   project.steps.forEach((step, idx) => {
     const traceable = getTraceableStepStrokes(step, strokeMap, flatVector);
@@ -93,16 +110,18 @@ export function buildTimeline(
     const arcBasedDur = Math.min(8.5, Math.max(1.4, totalArc / 240 + traceable.length * 0.25));
     const baseDur = Math.max(step.durationSec, arcBasedDur);
 
-    const hasAnyOverlay =
-      settings.showGuideHints || settings.showPatternBadge || settings.showStepCaptions;
+    // Keep intro & inter-step holds brisk so the drawing flows continuously without jerky pauses
     const introDur =
-      settings.showGuideHints && step.showGuide
-        ? 0.55 / Math.sqrt(speed)
+      showGuides && step.showGuide
+        ? 0.24 / Math.sqrt(speed)
         : hasAnyOverlay
-          ? 0.16
-          : 0.04;
+          ? 0.08
+          : 0;
     const drawDur = Math.max(0.8, baseDur / speed);
-    const holdDur = Math.max(0.22, settings.stepPauseSec / Math.sqrt(speed));
+    const rawPause = Math.max(0, settings.stepPauseSec || 0);
+    const holdDur = !hasAnyOverlay
+      ? Math.min(0.06, rawPause / Math.sqrt(speed))
+      : rawPause / Math.sqrt(speed);
 
     segments.push({
       kind: 'step',
@@ -261,20 +280,16 @@ function getArtworkScratchCanvas(width: number, height: number): HTMLCanvasEleme
   return scratchArtworkCanvas;
 }
 
-function drawPaperBackground(
+let cachedBgCanvas: HTMLCanvasElement | null = null;
+let cachedBgKey = '';
+
+function paintStaticBackground(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   settings: VideoSettings
 ) {
-  ctx.clearRect(0, 0, w, h);
-
   const theme = settings.paperTheme;
-  if (theme === 'transparent') {
-    // True alpha transparent canvas (rgba(0,0,0,0))
-    return;
-  }
-
   if (theme === 'custom') {
     if (settings.customBgGradient && settings.customBgGradient.includes(',')) {
       const stops = settings.customBgGradient
@@ -311,18 +326,16 @@ function drawPaperBackground(
     ctx.strokeStyle = 'rgba(248, 250, 252, 0.04)';
     ctx.lineWidth = 1;
     const spacing = 44;
+    ctx.beginPath();
     for (let x = spacing; x < w; x += spacing) {
-      ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, h);
-      ctx.stroke();
     }
     for (let y = spacing; y < h; y += spacing) {
-      ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(w, y);
-      ctx.stroke();
     }
+    ctx.stroke();
     ctx.restore();
     return;
   }
@@ -339,14 +352,52 @@ function drawPaperBackground(
   ctx.save();
   ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
   const step = 34;
+  ctx.beginPath();
   for (let x = step; x < w; x += step) {
     for (let y = step; y < h; y += step) {
-      ctx.beginPath();
+      ctx.moveTo(x + 1.35, y);
       ctx.arc(x, y, 1.35, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
+  ctx.fill();
   ctx.restore();
+}
+
+function drawPaperBackground(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  settings: VideoSettings
+) {
+  ctx.clearRect(0, 0, w, h);
+
+  if (settings.paperTheme === 'transparent') {
+    // True alpha transparent canvas (rgba(0,0,0,0))
+    return;
+  }
+
+  // Fast-path cached static backdrop (avoids redrawing 1,800 sketchbook dots every frame!)
+  if (typeof document !== 'undefined') {
+    const key = `${w}x${h}:${settings.paperTheme}:${settings.customBgColor}:${settings.customBgGradient ?? ''}`;
+    if (!cachedBgCanvas) {
+      cachedBgCanvas = document.createElement('canvas');
+    }
+    if (cachedBgKey !== key || cachedBgCanvas.width !== w || cachedBgCanvas.height !== h) {
+      cachedBgCanvas.width = w;
+      cachedBgCanvas.height = h;
+      const bctx = cachedBgCanvas.getContext('2d');
+      if (bctx) {
+        paintStaticBackground(bctx, w, h, settings);
+        cachedBgKey = key;
+      }
+    }
+    if (cachedBgKey === key) {
+      ctx.drawImage(cachedBgCanvas, 0, 0);
+      return;
+    }
+  }
+
+  paintStaticBackground(ctx, w, h, settings);
 }
 
 function tracePolylinePath(
@@ -845,11 +896,13 @@ function computeStageViewport(
 ) {
   const isVertical = height > width;
   const hudScale = isVertical ? width / 720 : width / 1280;
+  const showCaptions = !settings.hideOverlays && settings.showStepCaptions;
+  const showTrack = !settings.hideOverlays && settings.showPatternBadge;
   const topReserve =
-    settings.showStepCaptions || settings.showPatternBadge
+    showCaptions || showTrack
       ? Math.round((isVertical ? 185 : 108) * hudScale)
       : Math.round(36 * hudScale);
-  const bottomReserve = settings.showPatternBadge
+  const bottomReserve = showTrack
     ? Math.round((isVertical ? 150 : 86) * hudScale)
     : Math.round(36 * hudScale);
   const sidePad = Math.max(44, width * 0.065);
@@ -950,10 +1003,14 @@ export function renderDrawingFrame(
   currentTimeSec: number,
   overlayOptions?: RenderOverlayOptions
 ): FrameStateInfo {
-  const timeline = buildTimeline(project, settings);
+  const timeline = overlayOptions?.precomputedTimeline ?? buildTimeline(project, settings);
   const clampedTime = Math.max(0, Math.min(timeline.totalDurationSec, currentTimeSec));
 
-  // 1. Clean blank paper / transparent / custom background
+  const showGuides = !settings.hideOverlays && settings.showGuideHints;
+  const showTrackAndPins = !settings.hideOverlays && settings.showPatternBadge;
+  const showCaptions = !settings.hideOverlays && settings.showStepCaptions;
+
+  // 1. Clean blank paper / transparent / custom background (cached offscreen for 30fps export speed)
   drawPaperBackground(ctx, width, height, settings);
 
   const isDarkBg = isDarkPaperBackground(settings);
@@ -971,8 +1028,7 @@ export function renderDrawingFrame(
     vb,
   } = computeStageViewport(width, height, project, settings);
 
-  const strokeMap = new Map<string, VectorStroke>();
-  project.strokes.forEach((s) => strokeMap.set(s.id, s));
+  const strokeMap = getStrokeMap(project.strokes);
 
   const flatVector = isFlatFilledVector(project);
 
@@ -1046,6 +1102,11 @@ export function renderDrawingFrame(
         phase = clampedTime >= timeline.totalDurationSec - 0.05 ? 'complete' : 'hold';
         stepProgress = 1;
         drawList.forEach((s) => activeStepStrokeSet.add(s.id));
+        if (phase === 'hold' && drawList.length > 0) {
+          const lastStroke = drawList[drawList.length - 1];
+          const pLast = lastStroke.points[lastStroke.points.length - 1];
+          pencilTip = { x: pLast.x * scale + offsetX, y: pLast.y * scale + offsetY };
+        }
       }
     } else if (seg === activeSeg) {
       activeStepIndex = seg.stepIndex;
@@ -1146,7 +1207,7 @@ export function renderDrawingFrame(
 
       if (
         !forceColorPreview &&
-        (settings.showGuideHints || settings.showPatternBadge) &&
+        (showGuides || showTrackAndPins) &&
         isActiveStroke &&
         activeStep &&
         (activeStep.patternType === 'digit' ||
@@ -1273,7 +1334,7 @@ export function renderDrawingFrame(
         if (
           !withColors &&
           !forceColorPreview &&
-          (settings.showGuideHints || settings.showPatternBadge) &&
+          (showGuides || showTrackAndPins) &&
           isActiveStroke &&
           activeStep &&
           (activeStep.patternType === 'digit' ||
@@ -1400,7 +1461,7 @@ export function renderDrawingFrame(
     const inDrawing = phase === 'drawing';
     const inHold = phase === 'hold';
 
-    if (settings.showGuideHints && step.showGuide && step.guideOverlay) {
+    if (showGuides && step.showGuide && step.guideOverlay) {
       const g = step.guideOverlay;
       const gx = (vb.x + g.x * vb.width) * scale + offsetX;
       const gy = (vb.y + g.y * vb.height) * scale + offsetY;
@@ -1434,7 +1495,7 @@ export function renderDrawingFrame(
     }
 
     // Pulsing "Start dot" at first stroke start point during intro (only when guides/badges are visible)
-    if (inIntro && pencilTip && (settings.showGuideHints || settings.showPatternBadge)) {
+    if (inIntro && pencilTip && (showGuides || showTrackAndPins)) {
       const introT =
         (clampedTime - activeSeg.startSec) /
         Math.max(0.01, activeSeg.introEndSec - activeSeg.startSec);
@@ -1460,7 +1521,7 @@ export function renderDrawingFrame(
       step.patternType === 'letter' ||
       step.patternType === 'shape';
     if (
-      settings.showPatternBadge &&
+      showTrackAndPins &&
       isHighlightedPattern &&
       (inIntro || inDrawing || inHold)
     ) {
@@ -1513,8 +1574,8 @@ export function renderDrawingFrame(
     );
   }
 
-  // 5. Top Step Caption Banner
-  if (settings.showStepCaptions) {
+  // 5. Top Step Caption Banner (hidden completely when Hide mode is active)
+  if (showCaptions) {
     const padX = Math.max(24, width * 0.04);
     const padY = Math.max(22, height * 0.032);
     const bannerH = Math.round((isVertical ? 116 : 76) * hudScale);
@@ -1604,8 +1665,8 @@ export function renderDrawingFrame(
     ctx.restore();
   }
 
-  // 6. Bottom Pattern Sequence Track
-  if (settings.showPatternBadge && project.steps.length > 0) {
+  // 6. Bottom Pattern Sequence Track (hidden completely when Hide mode is active)
+  if (showTrackAndPins && project.steps.length > 0) {
     const trackY = height - Math.round((isVertical ? 78 : 46) * hudScale);
     const totalNodes = project.steps.length;
     const nodeSpacing = Math.min(

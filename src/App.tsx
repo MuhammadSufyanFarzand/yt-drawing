@@ -33,7 +33,8 @@ const DEFAULT_SETTINGS: VideoSettings = {
   language: 'both',
   targetDurationSec: 20,
   speedMultiplier: 1,
-  stepPauseSec: 0.65,
+  stepPauseSec: 0.15,
+  hideOverlays: false,
   showPatternBadge: true,
   showGuideHints: true,
   showStepCaptions: true,
@@ -237,28 +238,53 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<VideoSettings>) => {
-      const timingChanged =
-        patch.targetDurationSec !== undefined ||
-        patch.speedMultiplier !== undefined ||
-        patch.stepPauseSec !== undefined ||
-        patch.revealColorsAtEnd !== undefined ||
+      const normalizedPatch: Partial<VideoSettings> = { ...patch };
+
+      // Keep master hideOverlays in strict lockstep with the 3 overlay flags
+      if (patch.hideOverlays === true) {
+        normalizedPatch.showGuideHints = false;
+        normalizedPatch.showPatternBadge = false;
+        normalizedPatch.showStepCaptions = false;
+      } else if (patch.hideOverlays === false) {
+        normalizedPatch.showGuideHints = true;
+        normalizedPatch.showPatternBadge = true;
+        normalizedPatch.showStepCaptions = true;
+      } else if (
         patch.showGuideHints !== undefined ||
         patch.showPatternBadge !== undefined ||
-        patch.showStepCaptions !== undefined;
+        patch.showStepCaptions !== undefined
+      ) {
+        const nextGuides = patch.showGuideHints ?? settings.showGuideHints;
+        const nextBadge = patch.showPatternBadge ?? settings.showPatternBadge;
+        const nextCaptions = patch.showStepCaptions ?? settings.showStepCaptions;
+        normalizedPatch.hideOverlays = !nextGuides && !nextBadge && !nextCaptions;
+      }
 
-      const next = { ...settings, ...patch };
+      const timingChanged =
+        normalizedPatch.targetDurationSec !== undefined ||
+        normalizedPatch.speedMultiplier !== undefined ||
+        normalizedPatch.stepPauseSec !== undefined ||
+        normalizedPatch.revealColorsAtEnd !== undefined ||
+        normalizedPatch.hideOverlays !== undefined ||
+        normalizedPatch.showGuideHints !== undefined ||
+        normalizedPatch.showPatternBadge !== undefined ||
+        normalizedPatch.showStepCaptions !== undefined;
+
+      const next = { ...settings, ...normalizedPatch };
       setSettings(next);
+      // Clear any previously recorded video so users never download a stale version
+      setExportedVideo(null);
 
       if (timingChanged) {
         const oldTotal = Math.max(0.1, buildTimeline(project, settings).totalDurationSec);
         const newTotal = Math.max(0.1, buildTimeline(project, next).totalDurationSec);
         setCurrentTimeSec((cur) => {
-          if (patch.targetDurationSec !== undefined && cur >= oldTotal - 0.05) {
+          if (normalizedPatch.targetDurationSec !== undefined && cur >= oldTotal - 0.05) {
             return 0;
           }
           return Math.min(newTotal, (cur / oldTotal) * newTotal);
         });
-        if (patch.targetDurationSec !== undefined) {
+        if (normalizedPatch.targetDurationSec !== undefined) {
           setIsPlaying(true);
         }
       }
