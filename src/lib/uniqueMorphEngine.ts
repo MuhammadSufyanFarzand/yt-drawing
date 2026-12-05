@@ -503,6 +503,18 @@ function resolveFillColor(role: ArchetypePathSpec['fillRole'], palette: PaletteS
       return '#FFFFFF';
     case 'ink':
       return '#1E293B';
+    case 'fire-outer':
+      return '#EA580C';
+    case 'fire-mid':
+      return '#FACC15';
+    case 'fire-core':
+      return '#FEF9C3';
+    case 'mouth':
+      return '#7F1D1D';
+    case 'tongue':
+      return '#E11D48';
+    case 'bone':
+      return '#F5F0E1';
     case 'none':
     default:
       return 'none';

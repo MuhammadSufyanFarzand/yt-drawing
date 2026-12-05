@@ -56,6 +56,8 @@ export const COLOR_BOX_SWATCHES: SwatchColor[] = [
 ];
 
 const ID_LABEL_MAP: Array<[RegExp, string, string]> = [
+  [/fire|flame|ember|spark/i, 'Fire Breath', 'آگ کے شعلے'],
+  [/tongue/i, 'Tongue', 'زبان'],
   [/frill|crest|sail|plate|spike|horn|dome|spine|scute/i, 'Crest / Plates / Horns', 'کلغی / سینگ / پلیٹس'],
   [/jaw|teeth|tooth|mouth/i, 'Jaws / Teeth', 'جبڑا / دانت'],
   [/egg|crack/i, 'Egg Shell', 'انڈے کا خول'],

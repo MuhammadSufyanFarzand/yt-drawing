@@ -66,7 +66,20 @@ export interface ArchetypePathSpec {
   d: string;
   stroke?: string;
   strokeWidth?: number;
-  fillRole: 'primary' | 'secondary' | 'accent' | 'leaf' | 'ink' | 'white' | 'none';
+  fillRole:
+    | 'primary'
+    | 'secondary'
+    | 'accent'
+    | 'leaf'
+    | 'ink'
+    | 'white'
+    | 'none'
+    | 'fire-outer'
+    | 'fire-mid'
+    | 'fire-core'
+    | 'mouth'
+    | 'tongue'
+    | 'bone';
   fillOpacity?: number;
 }
 
