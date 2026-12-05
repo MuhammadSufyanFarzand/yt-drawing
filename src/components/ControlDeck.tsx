@@ -1,14 +1,16 @@
-import { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
   Eye,
   EyeOff,
+  ImagePlus,
   Loader2,
   Palette,
   RotateCcw,
   ScanSearch,
+  Trash2,
 } from 'lucide-react';
 import {
   CaptionLanguage,
@@ -20,6 +22,12 @@ import {
 } from '../types/drawing';
 import { COLOR_BOX_SWATCHES, ColorablePart } from '../lib/colorParts';
 import { SHAPE_GUIDE_PRESETS } from '../lib/patternDetector';
+import {
+  hexToRgb,
+  importBackgroundImageFile,
+  RGB_BG_PRESETS,
+  rgbToHex,
+} from '../lib/backgroundPresets';
 
 export type DeckTab = 'patterns' | 'colors' | 'style';
 
@@ -95,33 +103,49 @@ export function ControlDeck({
     { id: 'both', label: 'Bilingual' },
   ];
 
+  const deckBgFileRef = useRef<HTMLInputElement | null>(null);
+  const [deckBgError, setDeckBgError] = useState<string | null>(null);
+
   const paperOptions: Array<{ id: PaperTheme; label: string }> = [
+    { id: 'custom', label: 'RGB Color' },
+    { id: 'image', label: 'BG Image' },
+    { id: 'transparent', label: 'Transparent' },
     { id: 'sketchbook', label: 'Sketchbook' },
     { id: 'studio-white', label: 'White' },
     { id: 'chalkboard', label: 'Chalkboard' },
-    { id: 'transparent', label: 'Transparent' },
-    { id: 'custom', label: 'Custom BG' },
   ];
 
-  const customBgPresets: Array<{
-    name: string;
-    color: string;
-    gradient: string | null;
-    isLight?: boolean;
-  }> = [
-    { name: 'Sky Blue', color: '#E0F2FE', gradient: null, isLight: true },
-    { name: 'Soft Mint', color: '#DCFCE7', gradient: null, isLight: true },
-    { name: 'Warm Peach', color: '#FFEDD5', gradient: null, isLight: true },
-    { name: 'Soft Lavender', color: '#F3E8FF', gradient: null, isLight: true },
-    { name: 'Butter Cream', color: '#FEF9C3', gradient: null, isLight: true },
-    { name: 'Blush Rose', color: '#FFE4E6', gradient: null, isLight: true },
-    { name: 'Charcoal Dark', color: '#1E293B', gradient: null, isLight: false },
-    { name: 'Midnight Navy', color: '#0F172A', gradient: null, isLight: false },
-    { name: 'Forest Slate', color: '#14532D', gradient: null, isLight: false },
-    { name: 'Sunset Glow', color: '#FEF3C7', gradient: '#FEF3C7,#FDBA74', isLight: true },
-    { name: 'Jurassic Sky', color: '#DBEAFE', gradient: '#DBEAFE,#BBF7D0', isLight: true },
-    { name: 'Deep Twilight', color: '#1E1B4B', gradient: '#1E1B4B,#312E81', isLight: false },
-  ];
+  const currentRgb = hexToRgb(settings.customBgColor);
+
+  const handleUpdateRgbChannel = (channel: 'r' | 'g' | 'b', val: number) => {
+    const next = { ...currentRgb, [channel]: val };
+    onUpdateSettings({
+      paperTheme: 'custom',
+      customBgColor: rgbToHex(next.r, next.g, next.b),
+      customBgGradient: null,
+    });
+  };
+
+  const handleDeckBgImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setDeckBgError(null);
+    try {
+      const { dataUrl, name } = await importBackgroundImageFile(file);
+      onUpdateSettings({
+        paperTheme: 'image',
+        customBgImageUrl: dataUrl,
+        customBgImageName: name,
+      });
+    } catch (err) {
+      setDeckBgError(
+        err instanceof Error ? err.message : 'Could not load background image.'
+      );
+    }
+  };
 
   const toolOptions: Array<{ id: DrawingTool; label: string }> = [
     { id: 'pencil', label: 'Pencil' },
@@ -793,7 +817,7 @@ export function ControlDeck({
               </div>
             </div>
 
-            {/* Paper Theme & Custom / Transparent Background */}
+            {/* Paper Theme, Default RGB Colors & Import Background Image */}
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <label className="font-semibold text-slate-700">
@@ -802,16 +826,43 @@ export function ControlDeck({
                 <span className="font-mono-tabular text-[11px] text-slate-500">
                   {settings.paperTheme === 'transparent'
                     ? 'Alpha Transparent'
-                    : settings.paperTheme === 'custom'
-                      ? settings.customBgGradient
-                        ? 'Custom Gradient'
-                        : settings.customBgColor
-                      : settings.paperTheme}
+                    : settings.paperTheme === 'image'
+                      ? settings.customBgImageName || 'Imported Image'
+                      : settings.paperTheme === 'custom'
+                        ? settings.customBgGradient
+                          ? 'RGB Gradient'
+                          : `rgb(${currentRgb.r}, ${currentRgb.g}, ${currentRgb.b})`
+                        : settings.paperTheme}
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
                 {paperOptions.slice(0, 3).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      if (opt.id === 'image' && !settings.customBgImageUrl) {
+                        deckBgFileRef.current?.click();
+                      } else {
+                        onUpdateSettings({ paperTheme: opt.id });
+                      }
+                    }}
+                    className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      settings.paperTheme === opt.id
+                        ? opt.id === 'transparent'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+                {paperOptions.slice(3).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -827,36 +878,17 @@ export function ControlDeck({
                 ))}
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
-                {paperOptions.slice(3).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onUpdateSettings({ paperTheme: opt.id })}
-                    className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      settings.paperTheme === opt.id
-                        ? opt.id === 'transparent'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
               {settings.paperTheme === 'transparent' && (
                 <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 leading-relaxed">
                   Transparent mode removes the canvas backdrop cleanly and exports as an alpha-preserving WebM video ready to overlay in any editor.
                 </p>
               )}
 
-              {/* Custom Solid & Gradient Background Picker */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+              {/* Default RGB Colors & Live R/G/B Sliders */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    Pick Any Custom Background
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Default RGB Background Colors
                   </span>
                   <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer">
                     <input
@@ -864,7 +896,7 @@ export function ControlDeck({
                       value={
                         /^#[0-9A-F]{6}$/i.test(settings.customBgColor)
                           ? settings.customBgColor
-                          : '#E0F2FE'
+                          : '#DBEAFE'
                       }
                       onChange={(e) =>
                         onUpdateSettings({
@@ -875,12 +907,12 @@ export function ControlDeck({
                       }
                       className="w-6 h-6 rounded border border-slate-300 bg-white p-0.5 cursor-pointer"
                     />
-                    <span>Any Color</span>
+                    <span>Picker</span>
                   </label>
                 </div>
 
                 <div className="grid grid-cols-6 gap-1.5">
-                  {customBgPresets.map((preset) => {
+                  {RGB_BG_PRESETS.map((preset) => {
                     const isSelected =
                       settings.paperTheme === 'custom' &&
                       (preset.gradient
@@ -923,6 +955,182 @@ export function ControlDeck({
                     );
                   })}
                 </div>
+
+                {/* Live RGB (0–255) Sliders */}
+                <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-600">
+                      RGB Mixer
+                    </span>
+                    <span className="font-mono-tabular text-slate-500">
+                      rgb({currentRgb.r}, {currentRgb.g}, {currentRgb.b})
+                    </span>
+                  </div>
+
+                  {(
+                    [
+                      { key: 'r', label: 'R', value: currentRgb.r, accent: 'accent-red-500', text: 'text-red-600' },
+                      { key: 'g', label: 'G', value: currentRgb.g, accent: 'accent-emerald-500', text: 'text-emerald-600' },
+                      { key: 'b', label: 'B', value: currentRgb.b, accent: 'accent-blue-500', text: 'text-blue-600' },
+                    ] as const
+                  ).map((ch) => (
+                    <div key={ch.key} className="flex items-center gap-2">
+                      <span
+                        className={`w-4 text-[11px] font-bold font-mono-tabular ${ch.text}`}
+                      >
+                        {ch.label}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={255}
+                        step={1}
+                        value={ch.value}
+                        onChange={(e) =>
+                          handleUpdateRgbChannel(
+                            ch.key,
+                            parseInt(e.target.value, 10)
+                          )
+                        }
+                        className={`flex-1 h-1.5 cursor-pointer ${ch.accent}`}
+                      />
+                      <span className="w-7 text-right font-mono-tabular text-[11px] text-slate-600">
+                        {ch.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Import Background Image Option */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Import Background Image
+                  </span>
+                  <input
+                    ref={deckBgFileRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handleDeckBgImageUpload(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => deckBgFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors cursor-pointer"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>
+                      {settings.customBgImageUrl ? 'Replace Image' : 'Import Image'}
+                    </span>
+                  </button>
+                </div>
+
+                {deckBgError && (
+                  <p className="text-[11px] text-red-600">{deckBgError}</p>
+                )}
+
+                {settings.customBgImageUrl ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2.5 p-2 bg-white border border-slate-200 rounded-lg">
+                      <img
+                        src={settings.customBgImageUrl}
+                        alt="Background preview"
+                        className="w-11 h-11 rounded object-cover border border-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-slate-800 truncate">
+                          {settings.customBgImageName || 'Custom Background'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ paperTheme: 'image' })}
+                          className={`text-[11px] font-medium mt-0.5 cursor-pointer ${
+                            settings.paperTheme === 'image'
+                              ? 'text-emerald-600'
+                              : 'text-blue-600 hover:underline'
+                          }`}
+                        >
+                          {settings.paperTheme === 'image'
+                            ? 'Active on canvas'
+                            : 'Click to activate image'}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        title="Remove background image"
+                        onClick={() =>
+                          onUpdateSettings({
+                            paperTheme:
+                              settings.paperTheme === 'image'
+                                ? 'custom'
+                                : settings.paperTheme,
+                            customBgImageUrl: null,
+                            customBgImageName: null,
+                          })
+                        }
+                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'cover', label: 'Fill (Cover)' },
+                          { id: 'contain', label: 'Fit (Contain)' },
+                        ] as const
+                      ).map((fitOpt) => (
+                        <button
+                          key={fitOpt.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              paperTheme: 'image',
+                              customBgImageFit: fitOpt.id,
+                            })
+                          }
+                          className={`py-1 px-2 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                            settings.customBgImageFit === fitOpt.id
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
+                          }`}
+                        >
+                          {fitOpt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1">
+                        <span>Image Opacity</span>
+                        <span className="font-mono-tabular font-semibold">
+                          {Math.round((settings.customBgImageOpacity ?? 1) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1}
+                        step={0.05}
+                        value={settings.customBgImageOpacity ?? 1}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            paperTheme: 'image',
+                            customBgImageOpacity: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-600 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Upload any PNG, JPG, or WebP photo to use behind your drawing video, or switch freely back to any RGB color anytime.
+                  </p>
+                )}
               </div>
             </div>
 

@@ -155,24 +155,57 @@ export function buildTimeline(
   }
 
   const rawTotal = Math.max(1, cursor);
-
-  // If user chose an exact video duration (e.g. 10s, 20s, 30s, or custom),
-  // scale every segment cleanly so the entire drawing finishes 100% right on schedule!
-  if (
+  const isDinosaurProject = project.id.startsWith('dinosaurs-');
+  const effectiveTarget =
     typeof settings.targetDurationSec === 'number' &&
     Number.isFinite(settings.targetDurationSec) &&
-    settings.targetDurationSec >= 5 &&
-    segments.length > 0
-  ) {
-    const target = Math.max(5, Math.min(120, settings.targetDurationSec));
-    const ratio = target / rawTotal;
-    for (const seg of segments) {
-      seg.startSec *= ratio;
-      seg.introEndSec *= ratio;
-      seg.drawEndSec *= ratio;
-      seg.endSec *= ratio;
+    settings.targetDurationSec >= 5
+      ? settings.targetDurationSec
+      : isDinosaurProject
+        ? 30
+        : null;
+
+  // If user chose an exact video duration (e.g. 10s, 20s, 30s, or custom) or it's a 30s dinosaur,
+  // scale segments cleanly so the entire drawing finishes 100% right on schedule!
+  if (effectiveTarget !== null && segments.length > 0) {
+    const target = Math.max(5, Math.min(120, effectiveTarget));
+    const lastSeg = segments[segments.length - 1];
+
+    // For longer videos (like 30s dinosaurs), keep the final color reveal + showcase hold crisp
+    // so the extra seconds go into smooth, detailed stroke-by-stroke sketching rather than idle waiting.
+    if (
+      lastSeg.kind === 'color-reveal' &&
+      segments.length > 1 &&
+      target >= 24
+    ) {
+      const colorDur = Math.min(2.6, Math.max(1.6, target * 0.085));
+      const finalHold = Math.min(2.2, Math.max(1.4, target * 0.07));
+      const drawBudget = Math.max(3, target - colorDur - finalHold);
+      const rawDrawTotal = Math.max(0.5, lastSeg.startSec);
+      const drawRatio = drawBudget / rawDrawTotal;
+
+      for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        seg.startSec *= drawRatio;
+        seg.introEndSec *= drawRatio;
+        seg.drawEndSec *= drawRatio;
+        seg.endSec *= drawRatio;
+      }
+      segments[segments.length - 2].endSec = drawBudget;
+      lastSeg.startSec = drawBudget;
+      lastSeg.introEndSec = drawBudget;
+      lastSeg.drawEndSec = drawBudget + colorDur;
+      lastSeg.endSec = target;
+    } else {
+      const ratio = target / rawTotal;
+      for (const seg of segments) {
+        seg.startSec *= ratio;
+        seg.introEndSec *= ratio;
+        seg.drawEndSec *= ratio;
+        seg.endSec *= ratio;
+      }
+      lastSeg.endSec = target;
     }
-    segments[segments.length - 1].endSec = target;
     return {
       segments,
       totalDurationSec: target,
@@ -249,11 +282,29 @@ function hexLuminance(hex: string): number | null {
 
 export function isDarkPaperBackground(settings: VideoSettings): boolean {
   if (settings.paperTheme === 'chalkboard') return true;
+  if (settings.paperTheme === 'image') {
+    if (
+      settings.customBgImageUrl &&
+      loadedBgImageUrl === settings.customBgImageUrl &&
+      loadedBgImageReady
+    ) {
+      // Only treat image backdrop as dark when opacity is high and image luminance is very dark
+      return loadedBgImageIsDark && (settings.customBgImageOpacity ?? 1) >= 0.65;
+    }
+    return false;
+  }
   if (settings.paperTheme === 'custom') {
-    const sampleHex = settings.customBgGradient
-      ? settings.customBgGradient.split(',')[0]?.trim() || settings.customBgColor
-      : settings.customBgColor;
-    const lum = hexLuminance(sampleHex);
+    if (settings.customBgGradient && settings.customBgGradient.includes(',')) {
+      const stops = settings.customBgGradient
+        .split(',')
+        .map((s) => hexLuminance(s.trim()))
+        .filter((l): l is number => l !== null);
+      if (stops.length > 0) {
+        const avg = stops.reduce((a, b) => a + b, 0) / stops.length;
+        return avg < 110;
+      }
+    }
+    const lum = hexLuminance(settings.customBgColor);
     return lum !== null && lum < 115;
   }
   return false;
@@ -283,6 +334,65 @@ function getArtworkScratchCanvas(width: number, height: number): HTMLCanvasEleme
 let cachedBgCanvas: HTMLCanvasElement | null = null;
 let cachedBgKey = '';
 
+let loadedBgImageUrl = '';
+let loadedBgImage: HTMLImageElement | null = null;
+let loadedBgImageReady = false;
+let loadedBgImageIsDark = false;
+let loadedBgImageVersion = 0;
+
+function sampleImageLuminanceIsDark(img: HTMLImageElement): boolean {
+  try {
+    if (typeof document === 'undefined') return false;
+    const probe = document.createElement('canvas');
+    probe.width = 16;
+    probe.height = 16;
+    const pctx = probe.getContext('2d');
+    if (!pctx) return false;
+    pctx.drawImage(img, 0, 0, 16, 16);
+    const data = pctx.getImageData(0, 0, 16, 16).data;
+    let sum = 0;
+    const pxCount = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    return pxCount > 0 && sum / pxCount < 95;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decodes and caches an imported background image data URL so both live canvas
+ * playback and 30fps video export render it instantaneously without flicker.
+ */
+export function preloadBackgroundImage(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    if (typeof Image === 'undefined') {
+      reject(new Error('Image API unavailable'));
+      return;
+    }
+    if (loadedBgImageUrl === dataUrl && loadedBgImage && loadedBgImageReady) {
+      resolve(loadedBgImage);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      loadedBgImageUrl = dataUrl;
+      loadedBgImage = img;
+      loadedBgImageReady = true;
+      loadedBgImageIsDark = sampleImageLuminanceIsDark(img);
+      loadedBgImageVersion += 1;
+      cachedBgKey = '';
+      resolve(img);
+    };
+    img.onerror = () => {
+      reject(new Error('Could not decode background image.'));
+    };
+    img.src = dataUrl;
+  });
+}
+
 function paintStaticBackground(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -290,15 +400,47 @@ function paintStaticBackground(
   settings: VideoSettings
 ) {
   const theme = settings.paperTheme;
+  if (theme === 'image' && settings.customBgImageUrl) {
+    // Clean white base underneath so reduced opacity gently softens busy photos
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+
+    if (loadedBgImageUrl === settings.customBgImageUrl && loadedBgImage && loadedBgImageReady) {
+      const iw = Math.max(1, loadedBgImage.naturalWidth || loadedBgImage.width);
+      const ih = Math.max(1, loadedBgImage.naturalHeight || loadedBgImage.height);
+      const fit = settings.customBgImageFit || 'cover';
+      const scale =
+        fit === 'contain' ? Math.min(w / iw, h / ih) : Math.max(w / iw, h / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      const dx = (w - dw) / 2;
+      const dy = (h - dh) / 2;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.2, Math.min(1, settings.customBgImageOpacity ?? 1));
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(loadedBgImage, dx, dy, dw, dh);
+      ctx.restore();
+    }
+    return;
+  }
+
   if (theme === 'custom') {
     if (settings.customBgGradient && settings.customBgGradient.includes(',')) {
       const stops = settings.customBgGradient
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const grad = ctx.createLinearGradient(0, 0, w * 0.25, h);
-      grad.addColorStop(0, stops[0] || '#E0F2FE');
-      grad.addColorStop(1, stops[1] || stops[0] || '#BAE6FD');
+      const grad = ctx.createLinearGradient(0, 0, w * 0.35, h);
+      if (stops.length === 1) {
+        grad.addColorStop(0, stops[0]);
+        grad.addColorStop(1, stops[0]);
+      } else {
+        stops.forEach((col, i) => {
+          grad.addColorStop(i / (stops.length - 1), col);
+        });
+      }
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     } else {
@@ -376,9 +518,13 @@ function drawPaperBackground(
     return;
   }
 
-  // Fast-path cached static backdrop (avoids redrawing 1,800 sketchbook dots every frame!)
+  // Fast-path cached static backdrop (avoids redrawing gradients/dots/images from scratch every frame!)
   if (typeof document !== 'undefined') {
-    const key = `${w}x${h}:${settings.paperTheme}:${settings.customBgColor}:${settings.customBgGradient ?? ''}`;
+    const imgKey =
+      settings.paperTheme === 'image'
+        ? `img:${loadedBgImageVersion}:${settings.customBgImageFit}:${settings.customBgImageOpacity}:${(settings.customBgImageUrl || '').length}`
+        : '';
+    const key = `${w}x${h}:${settings.paperTheme}:${settings.customBgColor}:${settings.customBgGradient ?? ''}:${imgKey}`;
     if (!cachedBgCanvas) {
       cachedBgCanvas = document.createElement('canvas');
     }

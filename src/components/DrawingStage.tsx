@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Download,
   Eye,
   EyeOff,
   Grid2x2,
+  ImagePlus,
   Palette,
   Pause,
   Play,
@@ -22,8 +24,13 @@ import {
   buildTimeline,
   getCanvasDimensions,
   hitTestStrokeAtCanvasPoint,
+  preloadBackgroundImage,
   renderDrawingFrame,
 } from '../lib/drawingEngine';
+import {
+  importBackgroundImageFile,
+  QUICK_RGB_SWATCHES,
+} from '../lib/backgroundPresets';
 import { ExportVideoResult } from '../lib/videoExporter';
 
 interface DrawingStageProps {
@@ -77,13 +84,29 @@ export function DrawingStage({
   onDismissExportedVideo,
 }: DrawingStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lastOpaqueThemeRef = useRef<PaperTheme>('sketchbook');
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastOpaqueThemeRef = useRef<PaperTheme>('custom');
+  const [bgImageTick, setBgImageTick] = useState(0);
+  const [bgUploadError, setBgUploadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (settings.paperTheme !== 'transparent') {
       lastOpaqueThemeRef.current = settings.paperTheme;
     }
   }, [settings.paperTheme]);
+
+  useEffect(() => {
+    if (!settings.customBgImageUrl) return;
+    let cancelled = false;
+    void preloadBackgroundImage(settings.customBgImageUrl)
+      .then(() => {
+        if (!cancelled) setBgImageTick((t) => t + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.customBgImageUrl]);
 
   const timeline = useMemo(
     () => buildTimeline(project, settings),
@@ -128,6 +151,7 @@ export function DrawingStage({
     timeline,
     highlightedStrokeIds,
     forceColorPreview,
+    bgImageTick,
   ]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -185,9 +209,31 @@ export function DrawingStage({
 
   const handleToggleTransparentBg = () => {
     if (isTransparentBg) {
-      onUpdateSettings({ paperTheme: lastOpaqueThemeRef.current || 'sketchbook' });
+      onUpdateSettings({ paperTheme: lastOpaqueThemeRef.current || 'custom' });
     } else {
       onUpdateSettings({ paperTheme: 'transparent' });
+    }
+  };
+
+  const handleStageBgImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBgUploadError(null);
+    try {
+      const { dataUrl, name } = await importBackgroundImageFile(file);
+      onUpdateSettings({
+        paperTheme: 'image',
+        customBgImageUrl: dataUrl,
+        customBgImageName: name,
+      });
+      setBgImageTick((t) => t + 1);
+    } catch (err) {
+      setBgUploadError(
+        err instanceof Error ? err.message : 'Could not import background image.'
+      );
     }
   };
 
@@ -499,6 +545,149 @@ export function DrawingStage({
             </div>
           </div>
         </div>
+
+        {/* Quick Background Strip: Default RGB Colors + Import Background Image */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              {settings.language === 'ur' ? 'بیک گراؤنڈ (RGB):' : 'RGB BG:'}
+            </span>
+            {QUICK_RGB_SWATCHES.map((preset) => {
+              const isSelected =
+                settings.paperTheme === 'custom' &&
+                (preset.gradient
+                  ? settings.customBgGradient === preset.gradient
+                  : !settings.customBgGradient &&
+                    settings.customBgColor.toUpperCase() ===
+                      preset.color.toUpperCase());
+              const swatchBg = preset.gradient
+                ? `linear-gradient(135deg, ${preset.gradient})`
+                : preset.color;
+              return (
+                <button
+                  key={preset.name}
+                  type="button"
+                  title={preset.name}
+                  onClick={() =>
+                    onUpdateSettings({
+                      paperTheme: 'custom',
+                      customBgColor: preset.color,
+                      customBgGradient: preset.gradient,
+                    })
+                  }
+                  className={`w-6 h-6 rounded-full border flex items-center justify-center transition-transform hover:scale-110 cursor-pointer shrink-0 ${
+                    isSelected
+                      ? 'ring-2 ring-blue-600 ring-offset-1 border-slate-500'
+                      : 'border-slate-300'
+                  }`}
+                  style={{ background: swatchBg }}
+                >
+                  {isSelected && (
+                    <Check
+                      className={`w-3 h-3 ${
+                        preset.isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+            <label
+              title="Pick any custom RGB color"
+              className="w-6 h-6 rounded-full border border-slate-300 overflow-hidden cursor-pointer shrink-0 hover:scale-110 transition-transform bg-white"
+            >
+              <input
+                type="color"
+                value={
+                  /^#[0-9A-F]{6}$/i.test(settings.customBgColor)
+                    ? settings.customBgColor
+                    : '#DBEAFE'
+                }
+                onChange={(e) =>
+                  onUpdateSettings({
+                    paperTheme: 'custom',
+                    customBgColor: e.target.value.toUpperCase(),
+                    customBgGradient: null,
+                  })
+                }
+                className="w-8 h-8 -m-1 cursor-pointer border-0 p-0 bg-transparent"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={bgFileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleStageBgImageUpload(e)}
+              className="hidden"
+            />
+            {settings.customBgImageUrl && (
+              <div className="inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded-lg border border-slate-200 bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ paperTheme: 'image' })}
+                  title="Use imported background image"
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded cursor-pointer ${
+                    settings.paperTheme === 'image'
+                      ? 'text-blue-700'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <img
+                    src={settings.customBgImageUrl}
+                    alt="BG"
+                    className="w-5 h-5 rounded object-cover border border-slate-300"
+                  />
+                  <span className="max-w-[90px] truncate">
+                    {settings.customBgImageName || 'BG Image'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  title="Remove background image"
+                  onClick={() =>
+                    onUpdateSettings({
+                      paperTheme:
+                        settings.paperTheme === 'image'
+                          ? 'custom'
+                          : settings.paperTheme,
+                      customBgImageUrl: null,
+                      customBgImageName: null,
+                    })
+                  }
+                  className="p-0.5 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => bgFileInputRef.current?.click()}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                settings.paperTheme === 'image'
+                  ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>
+                {settings.language === 'ur'
+                  ? 'بیک گراؤنڈ امیج'
+                  : settings.customBgImageUrl
+                    ? 'Change BG Image'
+                    : 'Import BG Image'}
+              </span>
+            </button>
+          </div>
+        </div>
+        {bgUploadError && (
+          <p className="text-xs text-red-600">{bgUploadError}</p>
+        )}
       </div>
     </div>
   );

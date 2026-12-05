@@ -2,6 +2,7 @@ import { VectorProject, VideoSettings } from '../types/drawing';
 import {
   buildTimeline,
   getCanvasDimensions,
+  preloadBackgroundImage,
   renderDrawingFrame,
 } from './drawingEngine';
 
@@ -208,6 +209,14 @@ export async function exportDrawingVideo(
       reject(new Error(`Video recorder error: ${String(ev)}`));
     };
   });
+
+  if (settings.paperTheme === 'image' && settings.customBgImageUrl) {
+    try {
+      await preloadBackgroundImage(settings.customBgImageUrl);
+    } catch {
+      // Fallback gracefully if image cannot decode
+    }
+  }
 
   // Render exact first frame before starting recorder so frame 0 is crisp and complete
   renderDrawingFrame(ctx, width, height, project, settings, 0, {

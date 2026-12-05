@@ -26,9 +26,13 @@ import {
 
 const DEFAULT_SETTINGS: VideoSettings = {
   aspectRatio: '9:16',
-  paperTheme: 'sketchbook',
-  customBgColor: '#E0F2FE',
-  customBgGradient: null,
+  paperTheme: 'custom',
+  customBgColor: '#DBEAFE',
+  customBgGradient: '#FFE4E6,#DCFCE7,#DBEAFE',
+  customBgImageUrl: null,
+  customBgImageName: null,
+  customBgImageFit: 'cover',
+  customBgImageOpacity: 1,
   drawingTool: 'pencil',
   language: 'both',
   targetDurationSec: 20,
@@ -138,6 +142,13 @@ export default function App() {
       const nextProj = buildProjectFromTemplate(entry);
       setSelectedCategory(entry.category);
       setProject(nextProj);
+      if (entry.category === 'dinosaurs') {
+        setSettings((prev) =>
+          prev.targetDurationSec === 30
+            ? prev
+            : { ...prev, targetDurationSec: 30 }
+        );
+      }
       setSelectedColorPartId(null);
       setExportedVideo(null);
       setCurrentTimeSec(0);

@@ -103,7 +103,8 @@ export type PaperTheme =
   | 'studio-white'
   | 'chalkboard'
   | 'transparent'
-  | 'custom';
+  | 'custom'
+  | 'image';
 export type DrawingTool = 'pencil' | 'marker' | 'chalk' | 'none';
 export type CaptionLanguage = 'en' | 'ur' | 'both';
 
@@ -112,8 +113,16 @@ export interface VideoSettings {
   paperTheme: PaperTheme;
   /** Custom solid background hex color when paperTheme === 'custom' */
   customBgColor: string;
-  /** Optional 2-stop gradient "hex1,hex2" when paperTheme === 'custom', or null for solid color */
+  /** Optional multi-stop comma-separated gradient "hex1,hex2,..." when paperTheme === 'custom', or null for solid color */
   customBgGradient: string | null;
+  /** Data URL of user-imported background image when paperTheme === 'image' */
+  customBgImageUrl: string | null;
+  /** Display filename of the imported background image */
+  customBgImageName: string | null;
+  /** How the imported background image fills the canvas */
+  customBgImageFit: 'cover' | 'contain';
+  /** Opacity of the imported background image (0.25..1.0) over a soft white base so sketches stay crisp */
+  customBgImageOpacity: number;
   drawingTool: DrawingTool;
   language: CaptionLanguage;
   /** Exact user-selected total video duration in seconds (e.g. 10, 20, 30), or null for Auto */
